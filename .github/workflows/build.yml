@@ -1,0 +1,129 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/assets app/src/main/java/com/malyshi/igry app/src/main/res/drawable
+          cp index.html app/src/main/assets/index.html
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'malyshi'
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.malyshi.igry'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.malyshi.igry'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>
+              <application android:label="Малышкины игры" android:icon="@drawable/icon"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/drawable/icon.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#3D7DF2" android:pathData="M0,0h108v108h-108z"/>
+              <path android:fillColor="#FFC93C" android:pathData="M54,22a32,32 0 1,0 0.1,0z"/>
+              <path android:fillColor="#17324D" android:pathData="M42,44a5,5 0 1,0 0.1,0z M66,44a5,5 0 1,0 0.1,0z M38,62q16,20 32,0q-16,8 -32,0z"/>
+          </vector>
+          EOF
+          cat > app/src/main/java/com/malyshi/igry/MainActivity.java <<'EOF'
+          package com.malyshi.igry;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.speech.tts.TextToSpeech;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebView;
+          import java.util.Locale;
+
+          public class MainActivity extends Activity {
+              private TextToSpeech tts;
+              private volatile boolean ready;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  tts = new TextToSpeech(this, status -> {
+                      if (status == TextToSpeech.SUCCESS) {
+                          tts.setLanguage(new Locale("ru", "RU"));
+                          tts.setSpeechRate(1.0f);
+                          tts.setPitch(1.6f);
+                          ready = true;
+                      }
+                  });
+                  WebView web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.addJavascriptInterface(new Voice(), "Voice");
+                  setContentView(web);
+                  web.loadUrl("file:///android_asset/index.html");
+              }
+
+              @Override
+              protected void onDestroy() {
+                  tts.shutdown();
+                  super.onDestroy();
+              }
+
+              public class Voice {
+                  @JavascriptInterface
+                  public void speak(String text) {
+                      if (!ready) return;
+                      int mode = TextToSpeech.QUEUE_FLUSH;
+                      for (String part : text.split("(?<=[.!?])\\s+")) {
+                          boolean joy = part.contains("!");
+                          tts.setPitch(joy ? 1.35f : part.contains("?") ? 1.25f : 1.15f);
+                          tts.setSpeechRate(joy ? 1.08f : 0.98f);
+                          tts.speak(part, mode, null, "say");
+                          mode = TextToSpeech.QUEUE_ADD;
+                      }
+                  }
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle :app:assembleDebug --no-daemon
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk malyshkiny-igry.apk
+          gh release create "v${{ github.run_number }}" malyshkiny-igry.apk --title "Малышкины игры ${{ github.run_number }}" --notes "APK"
